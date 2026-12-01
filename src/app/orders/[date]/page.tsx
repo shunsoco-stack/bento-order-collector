@@ -1,11 +1,28 @@
-import { notFound } from "next/navigation";
+"use client";
+
+import { notFound, useParams } from "next/navigation";
+import { useSyncExternalStore } from "react";
 import { DataReady } from "@/components/collector-provider";
 import { DailyOrdersScreen } from "@/components/orders/daily-orders-screen";
 import { isDate } from "@/lib/dates";
 
-export default async function DailyOrdersPage({ params }: { params: Promise<{ date: string }> }) {
-  const { date } = await params;
+function useIsClient() {
+  return useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+}
 
+export default function DailyOrdersPage() {
+  const params = useParams<{ date: string }>();
+  const isClient = useIsClient();
+
+  if (!isClient) {
+    return null;
+  }
+
+  const date = String(params.date ?? "");
   if (!isDate(date)) {
     notFound();
   }

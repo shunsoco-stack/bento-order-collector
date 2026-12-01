@@ -1,45 +1,47 @@
-const cacheName = "boc-offline-v1";
+const cacheName = "boc-offline-v2";
 const applicationPage = /^\/(?:orders(?:\/\d{4}-\d{2}-\d{2})?|people|menus|payments|backup|about)?$/;
-const shellPaths = ["/", "/orders", "/people", "/menus", "/payments", "/backup", "/about"];
+const dailyOrderPage = /^\/orders\/\d{4}-\d{2}-\d{2}$/;
+const dailyShellPath = "/orders/2000-01-01";
+const shellPaths = ["/", "/orders", dailyShellPath, "/people", "/menus", "/payments", "/backup", "/about"];
+const assetPattern = /(?:src|href)="(\/(?:_next\/static|icons)\/[^"]+|\/icon[^"]*|\/manifest[^"]*)"/g;
+
+async function precachePage(cache, path) {
+  const response = await fetch(path, { credentials: "same-origin" });
+  if (!response.ok) {
+    if (path === "/") {
+      throw new Error("Failed to cache the application shell.");
+    }
+    return;
+  }
+
+  await cache.put(path, response.clone());
+  const html = await response.text();
+  const assetPaths = new Set();
+  for (const match of html.matchAll(assetPattern)) {
+    assetPaths.add(match[1]);
+  }
+
+  await Promise.all(
+    [...assetPaths].map(async (assetPath) => {
+      if (await cache.match(assetPath)) {
+        return;
+      }
+      const assetResponse = await fetch(assetPath, { credentials: "same-origin" });
+      if (assetResponse.ok) {
+        await cache.put(assetPath, assetResponse);
+      }
+    }),
+  );
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(cacheName);
-      const homepage = await fetch("/", { credentials: "same-origin" });
-      if (!homepage.ok) {
-        throw new Error("Failed to cache the application shell.");
-      }
-
-      await cache.put("/", homepage.clone());
-      const html = await homepage.text();
-      const assetPaths = new Set();
-      const assetPattern =
-        /(?:src|href)="(\/(?:_next\/static|icons)\/[^"]+|\/icon[^"]*|\/manifest[^"]*)"/g;
-      for (const match of html.matchAll(assetPattern)) {
-        assetPaths.add(match[1]);
-      }
-
+      await precachePage(cache, "/");
       await Promise.all(
-        [...assetPaths].map(async (path) => {
-          const response = await fetch(path, { credentials: "same-origin" });
-          if (response.ok) {
-            await cache.put(path, response);
-          }
-        }),
+        shellPaths.filter((path) => path !== "/").map((path) => precachePage(cache, path)),
       );
-
-      await Promise.all(
-        shellPaths
-          .filter((path) => path !== "/")
-          .map(async (path) => {
-            const response = await fetch(path, { credentials: "same-origin" });
-            if (response.ok) {
-              await cache.put(path, response);
-            }
-          }),
-      );
-
       await self.skipWaiting();
     })(),
   );
@@ -72,6 +74,23 @@ async function remember(request, response) {
   return response;
 }
 
+async function offlineNavigation(request) {
+  const cached = await caches.match(request);
+  if (cached) {
+    return cached;
+  }
+
+  const url = new URL(request.url);
+  if (dailyOrderPage.test(url.pathname)) {
+    const dailyShell = await caches.match(dailyShellPath);
+    if (dailyShell) {
+      return dailyShell;
+    }
+  }
+
+  return (await caches.match("/")) ?? Response.error();
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
@@ -81,7 +100,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => remember(request, response))
-        .catch(async () => (await caches.match(request)) ?? (await caches.match("/")) ?? Response.error()),
+        .catch(() => offlineNavigation(request)),
     );
   } else if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/")) {
     event.respondWith(
